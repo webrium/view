@@ -254,8 +254,13 @@ class Engine
         $realBase = realpath($baseDir);
         $realFile = realpath($fullPath);
 
-        // Prevent directory traversal
-        if ($realBase !== false && $realFile !== false && strpos($realFile, $realBase) !== 0) {
+        // Prevent directory traversal. The trailing separator keeps a sibling
+        // such as "static-private" from matching the base folder "static".
+        if (
+            $realBase !== false
+            && $realFile !== false
+            && !str_starts_with($realFile, rtrim($realBase, "/\\") . DIRECTORY_SEPARATOR)
+        ) {
             throw new ViewException('Invalid static file path (path traversal not allowed).');
         }
 
@@ -674,6 +679,8 @@ class Engine
      */
     protected static function resolveViewPath(string $view): string
     {
+        self::assertSafeViewName($view);
+
         $view = ltrim($view, "/\\");
 
         if (strtolower(substr($view, -4)) !== '.php') {
@@ -688,6 +695,21 @@ class Engine
         }
 
         return $full;
+    }
+
+    /**
+     * Refuse view names that could leave the view directory.
+     *
+     * The name itself is checked, not the resolved path, so projects that use
+     * symbolic links inside the view directory keep working.
+     */
+    protected static function assertSafeViewName(string $view): void
+    {
+        foreach (preg_split('~[/\\\\]~', $view) ?: [] as $segment) {
+            if (trim($segment) === '..') {
+                throw new ViewException("Invalid view name (path traversal not allowed): {$view}");
+            }
+        }
     }
 
     /**
