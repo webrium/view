@@ -104,6 +104,11 @@ class Engine
     protected static array $namespaces = [];
 
     /**
+     * Fingerprint of $namespaces, or null when it must be calculated again.
+     */
+    protected static ?string $namespaceFingerprint = null;
+
+    /**
      * Base directory for compiled PHP templates.
      */
     protected static string $compiledDir = 'storage/view_compiled';
@@ -191,6 +196,8 @@ class Engine
             }
             $folders[] = $dir;
         }
+
+        self::$namespaceFingerprint = null;
 
         if ($folders === []) {
             unset(self::$namespaces[$namespace]);
@@ -883,18 +890,23 @@ class Engine
      *
      * Any cached view may include a namespaced component, so every entry
      * depends on all folders. Without namespaces the result is empty and cache
-     * file names stay as they were.
+     * file names stay as they were. The value is kept until setNamespace()
+     * changes the list, because every cache read needs it.
      */
     protected static function getNamespaceFingerprint(): string
     {
+        if (self::$namespaceFingerprint !== null) {
+            return self::$namespaceFingerprint;
+        }
+
         if (self::$namespaces === []) {
-            return '';
+            return self::$namespaceFingerprint = '';
         }
 
         $namespaces = self::$namespaces;
         ksort($namespaces);
 
-        return '|' . serialize($namespaces);
+        return self::$namespaceFingerprint = '|' . hash('xxh128', serialize($namespaces));
     }
 
     /**
