@@ -10,6 +10,7 @@ namespace Webrium\View;
  * This version delegates all template parsing/compilation to Parser::compile()
  * (no DOMDocument usage). It keeps the same public API as previous versions:
  *
+ *  - Engine::setNamespace($namespace, $dirs)
  *  - Engine::render($view, $data = [])
  *  - Engine::renderLayout($layoutView, $view, $data = [])
  *  - Engine::renderLayoutWithSections($layoutView, $sections, $data = [])
@@ -96,6 +97,13 @@ class Engine
     protected static string $staticDir = 'static';
 
     /**
+     * Named view locations: namespace => folders in lookup order.
+     *
+     * @var array<string,string[]>
+     */
+    protected static array $namespaces = [];
+
+    /**
      * Base directory for compiled PHP templates.
      */
     protected static string $compiledDir = 'storage/view_compiled';
@@ -150,6 +158,46 @@ class Engine
             throw new ViewException('View directory cannot be empty.');
         }
         self::$viewDir = $dir;
+    }
+
+    /**
+     * Register the folders of a named view location, in lookup order.
+     *
+     * A view such as "shop::product" is taken from the first folder that
+     * contains it, so an earlier folder can override single views:
+     *
+     *   Engine::setNamespace('shop', [
+     *       'themes/my-theme/views/shop',
+     *       'app/Plugins/Shop/views',
+     *   ]);
+     *
+     * Calling it again replaces the list, and an empty array removes the
+     * namespace. Folders that do not exist are skipped during lookup.
+     * Register namespaces before rendering or reading the hybrid cache.
+     *
+     * @param string|string[] $dirs
+     */
+    public static function setNamespace(string $namespace, string|array $dirs): void
+    {
+        if (preg_match('/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/D', $namespace) !== 1) {
+            throw new ViewException("Invalid view namespace: '{$namespace}'.");
+        }
+
+        $folders = [];
+        foreach ((array) $dirs as $dir) {
+            $dir = is_string($dir) ? rtrim($dir, "/\\") : '';
+            if ($dir === '') {
+                throw new ViewException("View namespace '{$namespace}' contains an empty or invalid directory.");
+            }
+            $folders[] = $dir;
+        }
+
+        if ($folders === []) {
+            unset(self::$namespaces[$namespace]);
+            return;
+        }
+
+        self::$namespaces[$namespace] = $folders;
     }
 
     /**
@@ -676,15 +724,28 @@ class Engine
      * it is appended automatically. This allows both of the following:
      *   Engine::render('test.php');
      *   Engine::render('test');
+     *
+     * A name such as "shop::product" is looked up in the folders registered
+     * with setNamespace() instead of the default view directory.
      */
     protected static function resolveViewPath(string $view): string
     {
+        $name      = $view;
+        $namespace = null;
+        if (str_contains($view, '::')) {
+            [$namespace, $view] = explode('::', $view, 2);
+        }
+
         self::assertSafeViewName($view);
 
         $view = ltrim($view, "/\\");
 
         if (strtolower(substr($view, -4)) !== '.php') {
             $view .= '.php';
+        }
+
+        if ($namespace !== null) {
+            return self::resolveNamespacedViewPath($name, $namespace, $view);
         }
 
         $dir  = self::getViewDir();
@@ -695,6 +756,27 @@ class Engine
         }
 
         return $full;
+    }
+
+    /**
+     * Return the view from the first folder of the namespace that contains it.
+     */
+    protected static function resolveNamespacedViewPath(string $name, string $namespace, string $file): string
+    {
+        if (!isset(self::$namespaces[$namespace])) {
+            throw new ViewException("View namespace '{$namespace}' is not registered (view: {$name}).");
+        }
+
+        foreach (self::$namespaces[$namespace] as $dir) {
+            $full = $dir . DIRECTORY_SEPARATOR . $file;
+            if (is_file($full)) {
+                return $full;
+            }
+        }
+
+        throw new ViewException(
+            "View '{$name}' does not exist. Searched in: " . implode(', ', self::$namespaces[$namespace])
+        );
     }
 
     /**
@@ -770,7 +852,7 @@ class Engine
         $identitySlug = (string) preg_replace('/[^A-Za-z0-9_-]+/', '-', $identity);
         $identitySlug = trim($identitySlug, '-_');
         $identitySlug = substr($identitySlug !== '' ? $identitySlug : 'hybrid', 0, 72);
-        $identityHash = substr(sha1($identity), 0, 10);
+        $identityHash = substr(sha1($identity . self::getNamespaceFingerprint()), 0, 10);
 
         if (is_array($key)) {
             // Normalize array key so that the same logical key always produces the same hash
@@ -794,6 +876,25 @@ class Engine
         $fileName = $identitySlug . '-' . $identityHash . '-' . $safeKey . '.html';
 
         return $baseDir . DIRECTORY_SEPARATOR . $fileName;
+    }
+
+    /**
+     * Identify the registered namespaces for the hybrid cache.
+     *
+     * Any cached view may include a namespaced component, so every entry
+     * depends on all folders. Without namespaces the result is empty and cache
+     * file names stay as they were.
+     */
+    protected static function getNamespaceFingerprint(): string
+    {
+        if (self::$namespaces === []) {
+            return '';
+        }
+
+        $namespaces = self::$namespaces;
+        ksort($namespaces);
+
+        return '|' . serialize($namespaces);
     }
 
     /**
@@ -832,14 +933,14 @@ class Engine
 
         $needsCompile = true;
 
-        if (is_file($compiledPath) && is_file($sourceMapPath)) {
-            $viewMtime     = filemtime($viewPath) ?: 0;
-            $compiledMtime = filemtime($compiledPath) ?: 0;
+        // The compiled file starts with the time and size of its source. Any
+        // difference triggers a recompile, including a view that was replaced
+        // by a file with an older modification time.
+        $signature = "<?php\n/* source:" . (filemtime($viewPath) ?: 0) . '-' . (filesize($viewPath) ?: 0) . ' ';
 
-            // Recompile only if view is newer than compiled file
-            if ($compiledMtime >= $viewMtime) {
-                $needsCompile = false;
-            }
+        if (is_file($compiledPath) && is_file($sourceMapPath)) {
+            $start = @file_get_contents($compiledPath, false, null, 0, strlen($signature));
+            $needsCompile = $start !== $signature;
         }
 
         if ($needsCompile) {
@@ -870,8 +971,8 @@ class Engine
                     ->setOriginalLine($line);
             }
 
-            $header = "<?php\n"
-                . "/* Compiled by Webrium\View from: {$viewPath} at " . date('c') . " */\n"
+            $header = $signature
+                . "Compiled by Webrium\View from: {$viewPath} at " . date('c') . " */\n"
                 . "?>\n";
 
             $compiledPhp = $header . $compiledTemplate->getCode();
