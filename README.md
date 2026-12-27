@@ -13,6 +13,7 @@ Webrium View compiles your templates to plain PHP files, never uses `eval`, and 
 - **DOM-less streaming compiler** – custom HTML parser, no `DOMDocument`, so attributes like `@click`, `:class`, `x-data`, `wire:click`, `hx-get`, etc. are preserved exactly as written.
 - **Controller-level hybrid cache** – lazily cache views, layouts, named sections, components, or arbitrary rendered HTML with precise TTLs and stampede protection.
 - **Directives** – `@{{ }}`, `@raw()`, `@json()` / `@tojs()`, `@php()`, `@php...@endphp`, `@section`, `@yield`, `@component`.
+- **Named view locations** – `shop::product` is looked up in an ordered list of folders, so a theme can override single views of a plugin.
 - **Attribute-based control flow** – `w-if`, `w-else-if`, `w-else`, `w-for` on normal HTML elements.
 - **Fine-grained opt-out** – `w-skip` to disable DOM-level processing in a subtree (useful when embedding another templating system).
 - **Safe by default** – escaped output for `@{{ }}`, explicit opt-in to raw HTML and raw PHP.
@@ -271,6 +272,36 @@ $html = Engine::component('components/user-card', [
     'user' => $user,
 ]);
 ```
+
+### Named view locations – `shop::product`
+
+Register an ordered list of folders under a name. The first folder that
+contains the view is used, so a theme only needs the files it changes:
+
+```php
+Engine::setNamespace('shop', [
+    __DIR__ . '/themes/my-theme/views/shop', // checked first
+    __DIR__ . '/app/Plugins/Shop/views',     // default views
+]);
+
+Engine::render('shop::product');
+Engine::renderLayout('layouts/main', 'shop::cart/items');
+```
+
+```php
+@component('shop::card', ['product' => $product])
+```
+
+- Names without `::` still use the folder set with `setViewDir()`.
+- Folders that do not exist are skipped. A namespace that is not registered
+  throws a `ViewException`.
+- Calling `setNamespace()` again replaces the whole list. An empty array removes
+  the namespace.
+- Register all namespaces while the application starts. The hybrid cache keeps
+  separate entries for each set of registered folders, so switching a theme's
+  folders does not return the old HTML. The folder set with `setViewDir()` is not
+  part of the cache key. If you add a file to a folder that is already
+  registered, call `Engine::clearStatics()`.
 
 ### Loops – `w-for`
 
@@ -582,6 +613,9 @@ Engine::setDefaultHybridCacheTtl(Engine::CACHE_A_DAY);
 Engine::setViewDir(__DIR__ . '/views');
 Engine::setStaticDir(__DIR__ . '/static');
 Engine::setCompiledDir(__DIR__ . '/storage/view_compiled');
+
+// Named view locations, first match wins
+Engine::setNamespace('shop', [__DIR__ . '/theme/shop', __DIR__ . '/plugins/shop/views']);
 
 // Remove all static HTML cache files
 Engine::clearStatics();
