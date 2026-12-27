@@ -102,4 +102,27 @@ final class EngineTest extends TestCase
 
         Engine::render('does-not-exist');
     }
+
+    /** A theme or plugin update can bring a file with an older timestamp. */
+    public function testViewReplacedByAnOlderFileIsRecompiled(): void
+    {
+        $file = $this->viewDir . '/test.php';
+        $this->assertSame('Hello world', Engine::render('test'));
+
+        file_put_contents($file, 'Updated');
+        touch($file, time() - 86400);
+        clearstatcache();
+
+        $this->assertSame('Updated', Engine::render('test'));
+    }
+
+    /** An unchanged view must not be compiled again. */
+    public function testUnchangedViewIsNotRecompiled(): void
+    {
+        Engine::render('test');
+        $compiled = glob($this->compiledDir . '/*.php')[0];
+        file_put_contents($compiled, '<!-- same file -->', FILE_APPEND);
+
+        $this->assertSame('Hello world<!-- same file -->', Engine::render('test'));
+    }
 }
